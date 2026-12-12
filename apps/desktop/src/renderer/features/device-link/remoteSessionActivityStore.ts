@@ -52,6 +52,7 @@ const remoteErrorExpiresAt = new Map<string, { deviceId: string; sessionId: stri
 const MAX_REMOTE_ERROR_TIMER_MS = 2_147_483_647;
 let remoteErrorExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let revision = 0;
+let phaseRevision = 0;
 
 function clearRemoteErrorExpiryTimer(): void {
   if (remoteErrorExpiryTimer === null) return;
@@ -177,13 +178,15 @@ function writeRemoteSessionActivityEntry(
     activityMap = new Map();
     activityByDevice.set(deviceId, activityMap);
   }
+  const previous = activityMap.get(sessionId);
   activityMap.set(sessionId, next);
   syncRemoteErrorExpiry(deviceId, sessionId, next);
-  emit(deviceId, sessionId);
+  emit(deviceId, sessionId, previous?.phase !== next.phase || !isRemoteSessionActivityActive(next));
 }
 
-function emit(deviceId?: string, sessionId?: string): void {
+function emit(deviceId?: string, sessionId?: string, phaseChanged = true): void {
   revision++;
+  if (phaseChanged) phaseRevision++;
   const actionableChanged = syncActionableRemoteActivities();
   for (const l of listeners) l(deviceId, sessionId);
   if (actionableChanged) {
@@ -341,6 +344,10 @@ export function getRemoteSessionActivityRevision(): number {
   return revision;
 }
 
+export function getRemoteSessionPhaseRevision(): number {
+  return phaseRevision;
+}
+
 const subscribeNever = () => () => {};
 
 function subscribeActionableRemoteActivities(listener: () => void): () => void {
@@ -368,8 +375,9 @@ export function useActionableRemoteSessionActivities(
   );
 }
 
-export function useRemoteSessionActivityRevision(): number {
-  return useSyncExternalStore(subscribeRemoteSessionActivity, getRemoteSessionActivityRevision, getRemoteSessionActivityRevision);
+export function useRemoteSessionActivityRevision(scope: 'all' | 'phase' = 'all'): number {
+  const snapshot = scope === 'phase' ? getRemoteSessionPhaseRevision : getRemoteSessionActivityRevision;
+  return useSyncExternalStore(subscribeRemoteSessionActivity, snapshot, snapshot);
 }
 
 export function applyRemoteSessionActivity(deviceId: string, payload: unknown, turnStartedAtMs?: number | null): void {
