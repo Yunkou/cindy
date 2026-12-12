@@ -184,6 +184,10 @@ function writeRemoteSessionActivityEntry(
   emit(deviceId, sessionId, previous?.phase !== next.phase || !isRemoteSessionActivityActive(next));
 }
 
+function retainRemotePolicyTombstone(sessionId: string, deviceId: string, activity: RemoteSessionActivity): void {
+  writeRemoteSessionActivityEntry(sessionId, deviceId, { ...activity, attention: false, recovered: false });
+}
+
 function emit(deviceId?: string, sessionId?: string, phaseChanged = true): void {
   revision++;
   if (phaseChanged) phaseRevision++;
@@ -277,7 +281,10 @@ export function acknowledgeRemoteSessionActivity(
     else clearSuppressionEntry(deviceId, sessionId);
     if (accepted) {
       const confirmed = activityByDevice.get(deviceId)?.get(sessionId);
-      if (confirmed?.recovered && !confirmed.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
+      if (confirmed?.recovered && !confirmed.attention) {
+        if (confirmed.turnInboxPolicy) retainRemotePolicyTombstone(sessionId, deviceId, confirmed);
+        else removeRemoteSessionActivityEntry(sessionId, deviceId);
+      }
       return;
     }
     const activities = activityByDevice.get(deviceId);
@@ -424,12 +431,17 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
       lastActivityAtMs: typeof p.lastActivityAtMs === 'number' ? p.lastActivityAtMs : undefined,
       startedAtMs: typeof turnStartedAtMs === 'number' ? turnStartedAtMs : undefined,
     }, current.errorAttention);
+  const newerPushedCompletion = next.phase === 'completed' && current?.recovered === true
+    && isNewerRemoteCompletedTurn({
+      startedAtMs: typeof p.turnStartedAtMs === 'number' ? p.turnStartedAtMs : undefined,
+    }, current.terminalTurnStartedAtMs);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
     clearSuppressionEntry(deviceId, sessionId);
   } else if (suppression) {
     if (isRemoteActivitySuppressed(next, suppression)) {
       next.attention = false;
-    } else if (current?.recovered && !suppression.confirmed && suppression.phase === next.phase && !newerPushedError) {
+    } else if (current?.recovered && !suppression.confirmed && suppression.phase === next.phase
+      && !newerPushedError && !newerPushedCompletion) {
       suppression.completionToken = next.completionToken;
       suppression.compactDetail = next.compactDetail;
       next.attention = false;
@@ -479,12 +491,12 @@ function isNewerRemoteErrorTurn(
   return false;
 }
 
-function remoteTurnStartedAtMs(host: RemoteHostActivityPhase): number | undefined {
+function remoteTurnStartedAtMs(host: Pick<RemoteHostActivityPhase, 'startedAtMs' | 'lastActivityAtMs'>): number | undefined {
   return host.startedAtMs ?? host.lastActivityAtMs;
 }
 
 function isNewerRemoteCompletedTurn(
-  host: RemoteHostActivityPhase,
+  host: Pick<RemoteHostActivityPhase, 'startedAtMs' | 'lastActivityAtMs'>,
   previousTurnStartedAtMs: number | undefined,
 ): boolean {
   if (previousTurnStartedAtMs === undefined) return false;
@@ -520,6 +532,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     const hostActive = host.phase === 'running' || host.phase === 'needs-interaction';
     if (hostActive) {
       if (!activity.recovered) continue;
+      clearSuppressionEntry(deviceId, sessionId);
       writeRemoteSessionActivityEntry(sessionId, deviceId, {
         sessionId,
         phase: host.phase === 'needs-interaction' ? 'needs-interaction' : 'running',
@@ -541,7 +554,11 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       continue;
     }
     if (!host.attention || !hostTerminal) {
-      removeRemoteSessionActivityEntry(sessionId, deviceId);
+      if (!mirrorActive && activity.turnInboxPolicy) {
+        retainRemotePolicyTombstone(sessionId, deviceId, activity);
+      } else {
+        removeRemoteSessionActivityEntry(sessionId, deviceId);
+      }
       continue;
     }
     const { errorAttention: previousErrorAttention, ...rest } = activity;

@@ -263,6 +263,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     attention: activity.attention,
     ...(activity.phase === 'error' && activity.attention && activity.errorOccurredAtMs !== undefined
       ? { lastActivityAtMs: activity.errorOccurredAtMs } : {}),
+    ...(typeof activity.startedAtMs === 'number' ? { turnStartedAtMs: activity.startedAtMs } : {}),
   };
 }
 
@@ -295,5 +296,6 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.interactionKind ?? '',
     payload.attention === true ? '1' : '0',
     payload.lastActivityAtMs ?? '',
+    payload.turnStartedAtMs ?? '',
   ].join('\u0000');
 }
