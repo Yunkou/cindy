@@ -153,6 +153,11 @@ function clearSuppressionEntry(deviceId: string, sessionId: string): void {
   if (map.size === 0) suppressedByDevice.delete(deviceId);
 }
 
+function confirmSuppressionEntry(deviceId: string, sessionId: string): void {
+  const receipt = suppressedByDevice.get(deviceId)?.get(sessionId);
+  if (receipt) receipt.confirmed = true;
+}
+
 function bumpActivityPushSeq(deviceId: string, sessionId: string): void {
   activityPushSeqCounter += 1;
   let seqs = activityPushSeqByDevice.get(deviceId);
@@ -432,7 +437,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
       startedAtMs: typeof turnStartedAtMs === 'number' ? turnStartedAtMs : undefined,
     }, current.errorAttention);
   const newerPushedCompletion = next.phase === 'completed' && current?.recovered === true
-    && isNewerRemoteCompletedTurn({
+    && isNewerRemoteTurn({
       startedAtMs: typeof p.turnStartedAtMs === 'number' ? p.turnStartedAtMs : undefined,
     }, current.terminalTurnStartedAtMs);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
@@ -495,7 +500,7 @@ function remoteTurnStartedAtMs(host: Pick<RemoteHostActivityPhase, 'startedAtMs'
   return host.startedAtMs ?? host.lastActivityAtMs;
 }
 
-function isNewerRemoteCompletedTurn(
+function isNewerRemoteTurn(
   host: Pick<RemoteHostActivityPhase, 'startedAtMs' | 'lastActivityAtMs'>,
   previousTurnStartedAtMs: number | undefined,
 ): boolean {
@@ -545,6 +550,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     const hostTerminal = host.phase === 'completed' || host.phase === 'error';
     if (!mirrorActive && !activity.recovered) {
       if (!host.attention && activity.attention) {
+        confirmSuppressionEntry(deviceId, sessionId);
         if (activity.turnInboxPolicy) {
           writeRemoteSessionActivityEntry(sessionId, deviceId, { ...activity, attention: false });
         } else {
@@ -554,6 +560,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       continue;
     }
     if (!host.attention || !hostTerminal) {
+      confirmSuppressionEntry(deviceId, sessionId);
       if (!mirrorActive && activity.turnInboxPolicy) {
         retainRemotePolicyTombstone(sessionId, deviceId, activity);
       } else {
@@ -571,7 +578,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     if (activity.phase === host.phase) {
       const newerTurn = host.attention && (
         (host.phase === 'error' && isNewerRemoteErrorTurn(host, previousErrorAttention))
-        || (host.phase === 'completed' && isNewerRemoteCompletedTurn(host, activity.terminalTurnStartedAtMs))
+        || (host.phase === 'completed' && isNewerRemoteTurn(host, activity.terminalTurnStartedAtMs))
       );
       if (newerTurn) clearSuppressionEntry(deviceId, sessionId);
       const attention = newerTurn ? true : activity.attention;
@@ -579,12 +586,19 @@ export function reconcileRemoteSessionActivityWithHostPhase(
         writeRemoteSessionActivityEntry(sessionId, deviceId, {
           ...rest,
           attention,
-          ...(newerTurn ? { terminalTurnStartedAtMs: remoteTurnStartedAtMs(host) } : {}),
+          ...(newerTurn ? {
+            terminalTurnStartedAtMs: remoteTurnStartedAtMs(host),
+            completionToken: undefined,
+            completionNotification: undefined,
+            turnInboxPolicy: undefined,
+            compactDetail: '',
+          } : {}),
           ...(errorAttention ? { errorAttention } : {}),
         });
       }
       continue;
     }
+    const newerHostTurn = isNewerRemoteTurn(host, activity.terminalTurnStartedAtMs);
     writeRemoteSessionActivityEntry(sessionId, deviceId, {
       ...rest,
       phase: host.phase === 'error' ? 'error' : 'completed',
@@ -594,6 +608,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       workingPhase: undefined,
       interactionKind: undefined,
       completionToken: undefined,
+      ...(newerHostTurn ? { completionNotification: undefined, turnInboxPolicy: undefined } : {}),
       terminalTurnStartedAtMs: remoteTurnStartedAtMs(host),
       ...(errorAttention ? { errorAttention } : {}),
     });

@@ -586,6 +586,67 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(false);
   });
 
+  it('补出新一轮的完成时，上一轮的收件箱策略不跟着带过去', () => {
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: true, startedAtMs: 1_000 }]]),
+    );
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.recovered).toBe(true);
+
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'explicit');
+    expect(receipt).toBeDefined();
+
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '上一轮的完成',
+      completionToken: 'turn-1',
+      turnInboxPolicy: 'silent',
+    });
+    expect(getRemoteTurnInboxPolicy('remote-task', DEVICE)).toBe('silent');
+
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: true, startedAtMs: 2_000 }]]),
+    );
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.attention).toBe(true);
+    expect(getRemoteTurnInboxPolicy('remote-task', DEVICE)).toBeUndefined();
+  });
+
+  it('被控端说已读后，待落定的已读回执不再把未读位拉回来', () => {
+    applyRemoteSessionActivity(DEVICE, { sessionId: 'remote-task', phase: 'running', attention: false, compactDetail: '' });
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: true, startedAtMs: 1_000 }]]),
+    );
+
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'explicit');
+    expect(receipt).toBeDefined();
+
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'turn-1',
+      turnInboxPolicy: 'silent',
+    });
+
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: false, startedAtMs: 1_000 }]]),
+    );
+    expect(getRemoteTurnInboxPolicy('remote-task', DEVICE)).toBe('silent');
+
+    receipt?.(false);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(getRemoteTurnInboxPolicy('remote-task', DEVICE)).toBe('silent');
+  });
+
   it('补出来的错误已读后，下一轮报错那帧晚到时仍是未读，并留着重试对账', async () => {
     const now = Date.now();
     invoke.mockImplementation((_device: string, channel: string) => {
